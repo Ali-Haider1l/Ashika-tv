@@ -753,7 +753,14 @@ function playChannel(c) {
  const nativeHls=isHls&&!hasHeaders&&video.canPlayType("application/vnd.apple.mpegurl")!=="";
  if(nativeHls){video.src=playbackUrl;video.play().catch(e=>{lastPlaybackError=e.message||"Playback rejected";});}
  else if(isHls&&window.Hls&&Hls.isSupported()){
-  hlsInstance=new Hls({enableWorker:false,lowLatencyMode:false,backBufferLength:30,xhrSetup:(xhr)=>{Object.keys(playbackHeaders).forEach(k=>{try{xhr.setRequestHeader(k,String(playbackHeaders[k]));}catch(_){}});}});
+  hlsInstance=new Hls({
+   enableWorker:false,lowLatencyMode:false,
+   backBufferLength:30,maxBufferLength:30,maxMaxBufferLength:60,maxBufferSize:60*1000*1000,
+   manifestLoadingTimeOut:15000,manifestLoadingMaxRetry:3,manifestLoadingRetryDelay:1000,manifestLoadingMaxRetryTimeout:8000,
+   levelLoadingTimeOut:15000,levelLoadingMaxRetry:4,levelLoadingRetryDelay:1000,levelLoadingMaxRetryTimeout:8000,
+   fragLoadingTimeOut:20000,fragLoadingMaxRetry:5,fragLoadingRetryDelay:1000,fragLoadingMaxRetryTimeout:10000,
+   xhrSetup:(xhr)=>{Object.keys(playbackHeaders).forEach(k=>{try{xhr.setRequestHeader(k,String(playbackHeaders[k]));}catch(_){}});}
+  });
   hlsInstance.on(Hls.Events.ERROR,(_event,data)=>{if(data&&data.fatal){lastPlaybackError="HLS "+data.details;document.getElementById("playingName").textContent=c.name+" • HLS "+data.details;if(data.type===Hls.ErrorTypes.NETWORK_ERROR)hlsInstance.startLoad();else if(data.type===Hls.ErrorTypes.MEDIA_ERROR)hlsInstance.recoverMediaError();else{hlsInstance.destroy();hlsInstance=null;}}});
   hlsInstance.on(Hls.Events.MANIFEST_PARSED,()=>video.play().catch(()=>{}));
   hlsInstance.on(Hls.Events.SUBTITLE_TRACKS_UPDATED,ashikaRefreshTracks);
