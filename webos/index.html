@@ -761,7 +761,16 @@ function playChannel(c) {
    fragLoadingTimeOut:20000,fragLoadingMaxRetry:5,fragLoadingRetryDelay:1000,fragLoadingMaxRetryTimeout:10000,
    xhrSetup:(xhr)=>{Object.keys(playbackHeaders).forEach(k=>{try{xhr.setRequestHeader(k,String(playbackHeaders[k]));}catch(_){}});}
   });
-  hlsInstance.on(Hls.Events.ERROR,(_event,data)=>{if(data&&data.fatal){lastPlaybackError="HLS "+data.details;document.getElementById("playingName").textContent=c.name+" • HLS "+data.details;if(data.type===Hls.ErrorTypes.NETWORK_ERROR)hlsInstance.startLoad();else if(data.type===Hls.ErrorTypes.MEDIA_ERROR)hlsInstance.recoverMediaError();else{hlsInstance.destroy();hlsInstance=null;}}});
+  let fatalNetworkRecoveries=0,fatalMediaRecoveries=0;
+  hlsInstance.on(Hls.Events.ERROR,(_event,data)=>{
+   if(!data||!data.fatal)return;
+   const status=data.response&&data.response.code? " HTTP "+data.response.code:"";
+   lastPlaybackError="HLS "+data.details+status;
+   document.getElementById("playingName").textContent=c.name+" • "+lastPlaybackError;
+   if(data.type===Hls.ErrorTypes.NETWORK_ERROR&&fatalNetworkRecoveries<2){fatalNetworkRecoveries++;hlsInstance.startLoad();}
+   else if(data.type===Hls.ErrorTypes.MEDIA_ERROR&&fatalMediaRecoveries<2){fatalMediaRecoveries++;hlsInstance.recoverMediaError();}
+   else{hlsInstance.destroy();hlsInstance=null;}
+  });
   hlsInstance.on(Hls.Events.MANIFEST_PARSED,()=>video.play().catch(()=>{}));
   hlsInstance.on(Hls.Events.SUBTITLE_TRACKS_UPDATED,ashikaRefreshTracks);
   hlsInstance.on(Hls.Events.AUDIO_TRACKS_UPDATED,ashikaRefreshTracks);
