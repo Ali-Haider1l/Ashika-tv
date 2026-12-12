@@ -15,8 +15,11 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DecoderReuseEvaluation
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -143,7 +146,14 @@ class AshikaViewModel(
     val userEmail: String = ""
 ) : ViewModel() {
 
-    val exoPlayer: ExoPlayer = ExoPlayer.Builder(appContext).build()
+    private val playbackLoadControl = DefaultLoadControl.Builder()
+    // Buffer headroom for short live-stream segment/CDN stalls.
+    .setBufferDurationsMs(15_000, 60_000, 2_500, 6_000)
+    .build()
+
+val exoPlayer: ExoPlayer = ExoPlayer.Builder(appContext)
+    .setLoadControl(playbackLoadControl)
+    .build()
 
     private val controls = MutableStateFlow(LocalControlsState())
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -248,6 +258,13 @@ class AshikaViewModel(
 
         override fun onPlayerError(error: PlaybackException) {
             val current = controls.value.currentChannel
+            val httpError = generateSequence(error as Throwable?) { it.cause }
+                .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
+                .firstOrNull()
+            val diagnosticMessage = httpError?.let {
+                "HTTP ${it.responseCode}: ${it.message}"
+            } ?: (error.localizedMessage ?: "Stream unavailable or unsupported format")
+            Log.w("AshikaPlayer", "Playback failed for ${current?.name.orEmpty()}: $diagnosticMessage", error)
             controls.update {
                 it.copy(
                     isPlaying = false,
@@ -265,7 +282,7 @@ class AshikaViewModel(
                         bitrateBps = effectiveBitrateBps(),
                         frameRateFps = effectiveFrameRate(),
                         droppedFrames = totalDroppedFrames,
-                        errorMessage = error.localizedMessage ?: "Stream unavailable or unsupported format",
+                        errorMessage = diagnosticMessage,
                         checkedAt = System.currentTimeMillis()
                     )
                 )
@@ -532,27 +549,23 @@ class AshikaViewModel(
                 )
             )
         }
+        // Use one predictable HTTP stack for all channels; previously channels without
+        // custom headers silently used different Media3 defaults and redirect handling.
         val headers = M3uParser.parseHeadersMap(channel.headersJson)
-        if (headers.isNotEmpty()) {
-            val userAgent = headers.entries.firstOrNull {
-                it.key.equals("User-Agent", ignoreCase = true)
-            }?.value ?: "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/125.0.0.0 Mobile Safari/537.36"
-            val extraHeaders = headers.filterKeys { !it.equals("User-Agent", ignoreCase = true) }
-            val httpFactory = DefaultHttpDataSource.Factory()
-                .setAllowCrossProtocolRedirects(true)
-                .setUserAgent(userAgent)
-                .apply {
-                    if (extraHeaders.isNotEmpty()) {
-                        setDefaultRequestProperties(extraHeaders)
-                    }
-                }
-            val mediaSource = DefaultMediaSourceFactory(appContext)
-                .setDataSourceFactory(httpFactory)
-                .createMediaSource(MediaItem.fromUri(channel.url))
-            exoPlayer.setMediaSource(mediaSource)
-        } else {
-            exoPlayer.setMediaItem(MediaItem.fromUri(channel.url))
-        }
+        val userAgent = headers.entries.firstOrNull {
+            it.key.equals("User-Agent", ignoreCase = true)
+        }?.value ?: "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/125.0.0.0 Mobile Safari/537.36"
+        val extraHeaders = headers.filterKeys { !it.equals("User-Agent", ignoreCase = true) }
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent(userAgent)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(20_000)
+            .setAllowCrossProtocolRedirects(true)
+            .apply { if (extraHeaders.isNotEmpty()) setDefaultRequestProperties(extraHeaders) }
+        val dataSourceFactory = DefaultDataSource.Factory(appContext, httpFactory)
+        val mediaSource = DefaultMediaSourceFactory(dataSourceFactory)
+            .createMediaSource(MediaItem.fromUri(channel.url))
+        exoPlayer.setMediaSource(mediaSource)
         exoPlayer.prepare()
         exoPlayer.playWhenReady = true
         viewModelScope.launch {
